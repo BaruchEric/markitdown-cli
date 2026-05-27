@@ -1,4 +1,4 @@
-# markitdown-cli (`mdc`)
+# markitdown
 
 A personal command-line wrapper around Microsoft's markitdown that adds recursive folder conversion, skip-if-up-to-date caching, OpenAI-powered image OCR, and Whisper audio transcription, all behind a single `mdc` command.
 
