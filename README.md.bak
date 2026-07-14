@@ -1,72 +1,103 @@
-# mdc — personal markitdown CLI
+# markitdown
 
-A thin wrapper around [Microsoft markitdown](https://github.com/microsoft/markitdown) that adds batch folder conversion, output routing, skip-if-exists, OCR via OpenAI gpt-4o-mini, and audio transcription via OpenAI Whisper. Installed globally with `uv tool install`.
+A personal `mdc` CLI that wraps Microsoft's markitdown library with batch directory conversion, skip-if-up-to-date caching, and optional OpenAI image OCR and Whisper audio transcription.
 
-## Install
+> **Not Microsoft's project.** This repo is Eric's thin wrapper *around* [microsoft/markitdown](https://github.com/microsoft/markitdown), which does all the actual document parsing (pulled in as the `markitdown[all]` dependency). The package is published locally as `markitdown-cli`; all credit for the conversion engine goes upstream.
+
+## TL;DR
+
+- **What:** `mdc <file-or-dir>` — convert documents (PDF, Office, HTML, images, audio, …) to Markdown, one file or a whole tree.
+- **How:** delegates parsing to Microsoft's `markitdown`; adds the CLI ergonomics — recursive walking, mirrored output layout, mtime-based skip, per-batch error aggregation, exit codes.
+- **Optional AI:** `--ocr` describes images via OpenAI `gpt-4o-mini`; `--audio` transcribes audio via the Whisper API. Plain conversions need no API key.
+- **Stack:** Python ≥ 3.11, `uv`-managed, hatchling build, pytest; deps: `markitdown[all]`, `openai`, `python-dotenv`.
+- **Run:** `uv tool install .` → `mdc notes.pdf` or `mdc ~/Documents/papers -o ~/md`.
+- A companion `markitdown` Claude skill calls `mdc` automatically when Claude Code hits a file it can't read directly.
+
+## Overview
+
+`mdc` is a single-purpose disk utility for turning non-text files into Markdown. It delegates the actual parsing to Microsoft's `markitdown` library and layers on what a batch CLI needs:
+
+- **Single file or recursive tree.** Point it at a file or a directory; directories are walked recursively and the output mirrors the source layout.
+- **Skip-if-up-to-date.** A target `.md` newer than its source is left alone unless `--force` is passed, so re-running over a large folder only reconverts what changed.
+- **Batch-tolerant.** In tree mode a file that fails to convert is recorded as an error and the run continues; unsupported extensions are counted and skipped rather than aborting the batch.
+- **Optional OpenAI features.** `--ocr` wires `markitdown` to describe images via `gpt-4o-mini`; `--audio` transcribes audio files through the Whisper API (`whisper-1`).
+
+## Tech stack
+
+- Python ≥ 3.11, managed with [`uv`](https://docs.astral.sh/uv/) (`uv.lock`, `.python-version`).
+- [`markitdown[all]`](https://github.com/microsoft/markitdown) ≥ 0.1.5 — the conversion engine (upstream, Microsoft).
+- `openai` — image description + Whisper transcription (only used with `--ocr`/`--audio`).
+- `python-dotenv` — API-key loading from a shared env file.
+- Build: hatchling; tests: pytest; Dependabot keeps deps fresh weekly.
+
+## Getting started
+
+### Install
+
+Install globally as a `uv` tool:
 
 ```bash
-uv tool install /Users/ericbaruch/Arik/dev/markitdown
+uv tool install .        # from inside the repo; puts `mdc` on your PATH
 ```
 
-This exposes a `mdc` command on your `PATH`.
+> **Reinstall gotcha.** `uv tool install --force .` reuses cached builds and can silently ship stale code. To guarantee a fresh build after local edits:
+> ```bash
+> uv tool uninstall markitdown-cli && uv tool install --reinstall --no-cache .
+> ```
 
-### Reinstalling after local changes
+### API keys (only for `--ocr` / `--audio`)
 
-`uv tool install --force .` reuses cached builds and can silently ship stale code. To pick up changes:
+`config.py` looks for `OPENAI_API_KEY` first in a dotenv file at a **hardcoded path** (`/Users/ericbaruch/Arik/dev/.env`), then falls back to the process environment. If you adopt this tool elsewhere, change `ENV_PATH` in `src/markitdown_cli/config.py` or just export `OPENAI_API_KEY`. Missing-key errors are raised only when a feature that needs the key is requested.
+
+### Usage
 
 ```bash
-uv tool uninstall markitdown-cli && uv tool install --reinstall --no-cache .
+mdc report.pdf                      # → report.pdf.md next to the source
+mdc report.pdf -o report.md         # explicit output file
+mdc ~/Documents/papers              # recursive tree → .md siblings, mirrored layout
+mdc ~/Documents/papers -o ~/md      # tree, mirrored under ~/md
+mdc scan.png --ocr                  # describe the image with gpt-4o-mini
+mdc memo.m4a --audio                # transcribe with Whisper
 ```
 
-## Usage
+### Flags
 
-Single file:
-```bash
-mdc report.pdf
-# writes report.pdf.md next to source
-```
+| Flag | Effect |
+| --- | --- |
+| `-o`, `--output` | Output file (input is a file) or output root directory (input is a dir). |
+| `--force` | Re-convert even if the target `.md` exists and is newer than the source. |
+| `--ocr` | Use OpenAI `gpt-4o-mini` to describe images. Requires `OPENAI_API_KEY`. |
+| `--audio` | Use the OpenAI Whisper API to transcribe audio. Requires `OPENAI_API_KEY`. |
+| `--verbose` | Print one log line per file (works in single and batch mode). |
 
-Folder (recursive, mirrors tree):
-```bash
-mdc ./docs
-# writes ./docs.md/ as a sibling
-```
+Every run ends with a summary line: `Converted N • Skipped N (up-to-date) • Unsupported N • Errors N`.
 
-Explicit output:
-```bash
-mdc report.pdf -o /tmp/out.md
-mdc ./docs -o /tmp/docs-md
-```
+### Exit codes
 
-Force re-conversion:
-```bash
-mdc report.pdf --force
-```
-
-OCR (image description via gpt-4o-mini):
-```bash
-mdc photo.png --ocr
-```
-
-Audio transcription (Whisper API):
-```bash
-mdc recording.mp3 --audio
-```
-
-## API keys
-
-`--ocr` and `--audio` both need `OPENAI_API_KEY` in `/Users/ericbaruch/Arik/dev/.env`. Plain conversions do not need any API key.
+- `0` — success (single-file conversion, or a tree with no errors).
+- `1` — a tree conversion completed but one or more files errored (errors are listed in the summary).
+- `2` — input not found, or a requested feature is missing its `OPENAI_API_KEY`.
 
 ## Supported formats
 
-PDF, DOCX, PPTX, XLSX, XLS, HTML, HTM, CSV, JSON, XML, EPUB, ZIP, MSG, TXT, RTF, ODT, JPG, JPEG, PNG, GIF, BMP, TIFF, MP3, WAV, M4A, FLAC.
+`.pdf` · `.docx` `.pptx` `.xlsx` `.xls` · `.html` `.htm` · `.csv` `.json` `.xml` · `.epub` `.zip` `.msg` · `.txt` `.rtf` `.odt` · images `.jpg` `.jpeg` `.png` `.gif` `.bmp` `.tiff` · audio `.mp3` `.wav` `.m4a` `.flac`
 
-## Uninstall
+(Extension match is case-insensitive; anything else is counted as "unsupported" and skipped.)
 
-```bash
-uv tool uninstall markitdown-cli
+## Architecture
+
+```
+src/markitdown_cli/
+  __main__.py   argparse CLI, summary printing, exit-code logic (entry point: mdc)
+  convert.py    convert_file / convert_tree, ConvertSummary, build_markitdown, transcribe_audio
+  formats.py    SUPPORTED / AUDIO / IMAGE extension sets + is_supported()
+  config.py     ENV_PATH, OPENAI_API_KEY loading, OpenAI client, MissingKeyError
 ```
 
-## Claude skill
+- `convert_file` handles one file: short-circuits when the target is newer (unless `--force`), routes audio to `transcribe_audio` when `--audio` is set, otherwise calls `markitdown`.
+- `convert_tree` walks the source recursively, mirrors the structure under the output root, and aggregates results into a `ConvertSummary` (converted / skipped / unsupported / errors).
+- `build_markitdown` constructs a plain `MarkItDown` instance, or — with `--ocr` — one wired to an OpenAI client for LLM image description.
 
-A companion skill at `~/.claude/skills/markitdown/SKILL.md` lets Claude Code call `mdc` when it encounters a non-text file.
+## Status
+
+`v0.1.0`, working and used day-to-day. Tests live in `tests/` (`test_convert.py`, `test_config.py`) — run with `uv run pytest`. Dependabot is configured for weekly updates. Personal and macOS-oriented: the `ENV_PATH` in `config.py` is hardcoded to the author's machine. No LICENSE file in this repo; the upstream [microsoft/markitdown](https://github.com/microsoft/markitdown) engine is MIT-licensed.
